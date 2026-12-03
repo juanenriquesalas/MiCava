@@ -165,7 +165,7 @@ const WINE_TYPES = [
 ];
 
 const CEPAS_POR_TIPO = {
-  tinto:     ["Cabernet Sauvignon","Carménère","Syrah","Merlot","Malbec","Carignan","Pinot Noir","Tempranillo","Cabernet Franc","Nebbiolo","Aglianico","Grenache","Otra"],
+  tinto:     ["Cabernet Sauvignon","Carménère","Syrah","Merlot","Malbec","Carignan","Pinot Noir","Tempranillo","Cabernet Franc","Nebbiolo","Aglianico","Grenache","País","Cinsault","Otra"],
   blanco:    ["Sauvignon Blanc","Chardonnay","Torrontés","Riesling","Viognier","Pinot Grigio","Gewürztraminer","Chenin Blanc","Albariño","Verdejo","Otra"],
   rose:      ["Malbec Rosado","Pinot Noir Rosado","Syrah Rosado","Garnacha Rosada","Otra"],
   espumante: ["Chardonnay","Pinot Noir","Pinot Meunier","Riesling","Prosecco (Glera)","Torrontés","Otra"],
@@ -247,8 +247,167 @@ function getDrinkingStatus(w) {
 }
 
 
+// ─── Maridaje sugerido según cepa ─────────────────────────────────────────────
+const normTxt = s => (s||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").trim();
+const CEPA_MARIDAJES = {
+  "cabernet sauvignon":["carnes_rojas","cordero","caza","quesos"],
+  "carmenere":["carnes_rojas","cordero","cocina_chilena","cerdo"],
+  "syrah":["carnes_rojas","caza","cordero","embutidos"],
+  "merlot":["carnes_rojas","cerdo","aves","pastas"],
+  "malbec":["carnes_rojas","cordero","embutidos","cocina_chilena"],
+  "carignan":["caza","cordero","cocina_chilena","embutidos"],
+  "pinot noir":["aves","cerdo","pescados","caza"],
+  "tempranillo":["cordero","cerdo","embutidos","quesos"],
+  "cabernet franc":["cerdo","aves","quesos","carnes_rojas"],
+  "nebbiolo":["caza","pastas","quesos","arroz"],
+  "aglianico":["carnes_rojas","caza","pastas"],
+  "grenache":["cerdo","embutidos","cocina_chilena","pizzas"],
+  "pais":["cocina_chilena","cerdo","embutidos","pizzas"],
+  "cinsault":["cocina_chilena","aves","cerdo","pizzas"],
+  "sauvignon blanc":["mariscos","crustaceos","pescados","vegetariano","aperitivo"],
+  "chardonnay":["aves","crustaceos","pescados","pastas"],
+  "torrontes":["aperitivo","vegetariano","mariscos"],
+  "riesling":["cerdo","mariscos","aves"],
+  "viognier":["aves","crustaceos","cerdo"],
+  "pinot grigio":["pescados","pastas","aperitivo","mariscos"],
+  "gewurztraminer":["quesos","aperitivo"],
+  "chenin blanc":["cerdo","aves","pescados"],
+  "albarino":["mariscos","crustaceos","pescados"],
+  "verdejo":["pescados","aperitivo","vegetariano"],
+  "pinot meunier":["aperitivo","mariscos"],
+  "prosecco (glera)":["aperitivo","mariscos"],
+  "moscatel":["postres","quesos"],
+  "pedro ximenez":["postres","quesos"],
+  "semillon":["postres","quesos"],
+};
+const TIPO_MARIDAJES = {
+  tinto:["carnes_rojas","quesos"], blanco:["pescados","mariscos"],
+  rose:["aperitivo","pescados","pizzas"], espumante:["aperitivo","mariscos","crustaceos"],
+  dulce:["postres","quesos"],
+};
+function suggestMaridajes(cepas, tipo, cepaCustom) {
+  const set = new Set();
+  [...(cepas||[]), cepaCustom].forEach(c => {
+    const k = normTxt(c); if (!k) return;
+    const list = CEPA_MARIDAJES[k] || (k.includes("rosad") ? TIPO_MARIDAJES.rose : null) || [];
+    list.forEach(m => set.add(m));
+  });
+  if (set.size===0 || ["rose","espumante","dulce"].includes(tipo))
+    (TIPO_MARIDAJES[tipo]||[]).forEach(m => set.add(m));
+  return MARIDAJES.map(m=>m.id).filter(id=>set.has(id));
+}
 
-const today = () => new Date().toISOString().slice(0,10);
+// ─── Escaneo de etiqueta (OCR con Tesseract.js, se carga solo cuando se usa) ──
+const _loadedScripts = {};
+function loadScript(src) {
+  if (!_loadedScripts[src]) _loadedScripts[src] = new Promise((res, rej) => {
+    const el = document.createElement("script");
+    el.src = src; el.onload = res;
+    el.onerror = () => { delete _loadedScripts[src]; rej(new Error("No se pudo cargar el lector de etiquetas")); };
+    document.head.appendChild(el);
+  });
+  return _loadedScripts[src];
+}
+const ALL_CEPAS = [...new Set(Object.values(CEPAS_POR_TIPO).flat().filter(c=>c!=="Otra"&&c!=="Otro"))];
+const CEPA_ALIASES = { "cab sauv":"Cabernet Sauvignon", "shiraz":"Syrah", "garnacha":"Grenache",
+  "carinena":"Carignan", "pinot gris":"Pinot Grigio", "muscat":"Moscatel", "carmenere":"Carménère" };
+function parseLabelText(text) {
+  const flat = normTxt(text).replace(/\s+/g," ");
+  const lines = text.split(/\n/).map(l=>l.replace(/[^\p{L}\p{N}\s'&.\-]/gu,"").replace(/\s+/g," ").trim())
+    .filter(l=>l.replace(/[^\p{L}]/gu,"").length>=3);
+  const out = {};
+  const y = text.match(/\b(19[5-9]\d|20[0-4]\d)\b/); if (y) out.añada = y[1];
+  const cepas = [];
+  ALL_CEPAS.forEach(c => { if (flat.includes(normTxt(c).replace(/\s*\(.*\)/,""))) cepas.push(c); });
+  Object.entries(CEPA_ALIASES).forEach(([a,c]) => { if (flat.includes(a) && !cepas.includes(c)) cepas.push(c); });
+  if (cepas.length) out.cepas = cepas;
+  if (/(espumante|extra brut|\bbrut\b|sparkling|champagne|cremant)/.test(flat)) out.tipo = "espumante";
+  else if (/(late harvest|cosecha tardia)/.test(flat)) out.tipo = "dulce";
+  else if (/\b(rose|rosado)\b/.test(flat)) out.tipo = "rose";
+  else if (cepas.length && cepas.every(c => CEPAS_POR_TIPO.blanco.includes(c) && !CEPAS_POR_TIPO.tinto.includes(c))) out.tipo = "blanco";
+  else if (cepas.some(c => CEPAS_POR_TIPO.tinto.includes(c))) out.tipo = "tinto";
+  const valle = text.match(/valle\s+(del?\s+)?([A-Za-zÁÉÍÓÚÑáéíóúñ]+)/i);
+  if (valle) out.pais = ("Valle " + (valle[1]||"") + valle[2]).replace(/\s+/g," ");
+  const bodegaLine = lines.find(l => /(vi[ñn]a|vi[ñn]edos?|bodegas?|estate|winery|wines|ch[aâ]teau|domaine)/i.test(l));
+  if (bodegaLine) out.bodega = bodegaLine;
+  const nameLine = lines.find(l => l!==bodegaLine && !/\d{3,}/.test(l)
+    && !/(valle|cosecha|vintage|\bml\b|%|alc|chile|product|contiene|sulfit)/i.test(l)
+    && !ALL_CEPAS.some(c => normTxt(l)===normTxt(c)));
+  if (nameLine) out.nombre = nameLine;
+  return out;
+}
+async function scanLabel(file, onProgress) {
+  await loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js");
+  const img = await resizeImage(file, 1600);
+  const { data } = await window.Tesseract.recognize(img, "spa+eng", {
+    logger: m => { if (m.status==="recognizing text" && onProgress) onProgress(Math.round(m.progress*100)); }
+  });
+  return parseLabelText(data.text || "");
+}
+
+// ─── Mapa de calor de la cava ─────────────────────────────────────────────────
+function hexLerp(a, b, t) {
+  const p = h => [1,3,5].map(i => parseInt(h.slice(i,i+2),16));
+  const A = p(a), B = p(b), k = Math.max(0, Math.min(1, t));
+  return "#" + A.map((v,i) => Math.round(v + (B[i]-v)*k).toString(16).padStart(2,"0")).join("");
+}
+const HEAT_MODES = [
+  { id:"tipo",    label:"Tipo" },
+  { id:"valor",   label:"Valor" },
+  { id:"madurez", label:"Madurez" },
+  { id:"puntaje", label:"Puntaje" },
+];
+const MADUREZ_COLORS = { vencido:"#e05050", proximo:"#e07a30", maduro:"#e0a030", punto:"#d4a853", joven:"#6ab87a", none:"#8a8a8a" };
+const MADUREZ_RANK = ["vencido","proximo","maduro","punto","joven"];
+const cellValue = bottles => bottles.reduce((s,w)=>s+(Number(w.precio)||0)*(Number(w.cantidad)||1),0);
+function cellMadurez(bottles) {
+  const lv = bottles.map(w => getDrinkingStatus(w)?.level).filter(Boolean);
+  return MADUREZ_RANK.find(l => lv.includes(l)) || "none";
+}
+function cellPuntaje(bottles) {
+  const st = bottles.map(w => Number(w.estrellas)||0).filter(x=>x>0);
+  return st.length ? st.reduce((a,b)=>a+b,0)/st.length : 0;
+}
+
+const newId = (n=10) => Array.from(crypto.getRandomValues(new Uint8Array(n)))
+  .map(b => "abcdefghijkmnpqrstuvwxyz23456789"[b%32]).join("");
+
+// ─── Respaldos automáticos (colección cavas_backups, uno por usuario) ─────────
+const MAX_BACKUPS = 6;
+const fbBackupRef = uid => window.FB_DB.collection("cavas_backups").doc(uid);
+async function fbGetBackups(uid) {
+  const snap = await fbBackupRef(uid).get();
+  if (!snap.exists) return [];
+  try { return JSON.parse(snap.data().data) || []; } catch(e) { return []; }
+}
+async function fbPushBackup(uid, state, motivo="manual") {
+  const list = await fbGetBackups(uid);
+  const next = [{ fecha:new Date().toISOString(), motivo, state }, ...list].slice(0, MAX_BACKUPS);
+  await fbBackupRef(uid).set({ data: JSON.stringify(next) });
+  return next;
+}
+
+// ─── Cava compartida (link de solo lectura, colección public_cavas) ───────────
+const fbPublicRef = id => window.FB_DB.collection("public_cavas").doc(id);
+function stripPrices(grid) {
+  return grid.map(row => row.map(cell => Array.isArray(cell) ? cell.map(w => ({...w, precio:""})) : cell));
+}
+function publicPayload(state, uid, nombre) {
+  const precios = !!(state.shareOpts && state.shareOpts.precios);
+  return {
+    owner: uid, nombre: nombre || "", updatedAt: new Date().toISOString(),
+    data: JSON.stringify({ cols:state.cols, rows:state.rows, shape:state.shape,
+      grid: precios ? state.grid : stripPrices(state.grid) }),
+  };
+}
+const shareUrl = id => location.origin + location.pathname + "?ver=" + id;
+const fbErrMsg = (e) => e && e.code === "permission-denied"
+  ? "Permiso denegado: actualiza las reglas de Firestore (ver instrucciones)."
+  : (e && (e.code || e.message)) || "Error desconocido";
+
+
+// Fecha local (no UTC: en Chile de noche UTC ya es "mañana")
+const today = () => { const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); return d.toISOString().slice(0,10); };
 
 // ─── styles ───────────────────────────────────────────────────────────────────
 const FONT = "'Helvetica Neue',Helvetica,Arial,sans-serif";
@@ -653,7 +812,45 @@ function WineForm({ onSave, onClose, initial=null, uid=null }) {
   });
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState("");
+  const [scanning, setScanning] = useState(null); // null | número de progreso
+  const [scanMsg, setScanMsg] = useState("");
   const set = (k,v) => setForm(f=>({...f,[k]:v}));
+  const formRef = useRef(form); formRef.current = form;
+  const sugeridos = suggestMaridajes(form.cepas, form.tipo, form.cepaCustom);
+  const faltanSugeridos = sugeridos.filter(m=>!form.maridajes.includes(m));
+
+  const handleScan = async (e) => {
+    const file = e.target.files[0]; e.target.value = "";
+    if (!file) return;
+    setScanning(0); setScanMsg("");
+    try {
+      const [found, url] = await Promise.all([
+        scanLabel(file, p=>setScanning(p)),
+        (uid && !form.foto) ? uploadWinePhoto(uid, file).catch(()=>"") : Promise.resolve(""),
+      ]);
+      const filled = [];
+      const f = formRef.current;
+      {
+        const n = {...f};
+        if (found.tipo && !isEdit && f.cepas.length===0) { n.tipo = found.tipo; }
+        ["nombre","bodega","añada","pais"].forEach(k => {
+          if (found[k] && !String(f[k]||"").trim()) { n[k] = found[k]; filled.push(k); }
+        });
+        if (found.cepas && f.cepas.length===0) {
+          const validas = found.cepas.filter(c => (CEPAS_POR_TIPO[n.tipo]||[]).includes(c));
+          if (validas.length) { n.cepas = validas; filled.push("cepa"); }
+        }
+        if (url) { n.foto = url; filled.push("foto"); }
+        setForm(n);
+      }
+      setScanMsg(filled.length
+        ? "✓ Datos leídos de la etiqueta. Revísalos, el escaneo puede equivocarse."
+        : "No pude leer datos claros. Prueba con más luz y la etiqueta derecha.");
+    } catch(err) {
+      console.error("Scan error:", err);
+      setScanMsg("No se pudo escanear: " + (err.message || "error"));
+    } finally { setScanning(null); }
+  };
   const valid = form.nombre.trim().length > 0;
   const cepas = CEPAS_POR_TIPO[form.tipo] || [];
 
@@ -696,6 +893,19 @@ function WineForm({ onSave, onClose, initial=null, uid=null }) {
               <input value={form[k]} onChange={e=>set(k,e.target.value)} style={iS()}/>
             </div>
           ))}
+        </div>
+
+        {/* escanear etiqueta */}
+        <div style={{marginBottom:14,padding:"10px 12px",border:`1px dashed ${T.borderDim}`,borderRadius:10}}>
+          <label style={{...btnGhost(),padding:"9px 16px",fontSize:13,display:"inline-flex",alignItems:"center",gap:6,
+            cursor:scanning!==null?"wait":"pointer",opacity:scanning!==null?0.6:1}}>
+            🔎 {scanning!==null ? `Leyendo etiqueta… ${scanning}%` : "Escanear etiqueta con la cámara"}
+            <input type="file" accept="image/*" capture="environment" onChange={handleScan}
+              disabled={scanning!==null} style={{display:"none"}}/>
+          </label>
+          <div style={{fontSize:11,color:scanMsg.startsWith("✓")?T.green:T.textDim,marginTop:6}}>
+            {scanMsg || "Completa nombre, bodega, año, cepa y valle a partir de una foto."}
+          </div>
         </div>
 
         {/* foto de etiqueta */}
@@ -777,6 +987,13 @@ function WineForm({ onSave, onClose, initial=null, uid=null }) {
               );
             })}
           </div>
+          {faltanSugeridos.length>0&&(
+            <button onClick={()=>set("maridajes",[...form.maridajes,...faltanSugeridos])}
+              style={{marginTop:8,background:"transparent",border:`1px dashed ${T.green}`,borderRadius:8,
+                padding:"6px 12px",color:T.green,cursor:"pointer",fontFamily:FONT,fontSize:12}}>
+              ✨ Sugerido para {form.cepas.filter(c=>c!=="Otra"&&c!=="Otro").join(" + ") || "este tipo"}: {faltanSugeridos.map(id=>MARIDAJES.find(m=>m.id===id)?.emoji).join(" ")} · Agregar
+            </button>
+          )}
         </div>
 
         {/* fechas */}
@@ -849,7 +1066,7 @@ function WineForm({ onSave, onClose, initial=null, uid=null }) {
 }
 
 // ─── WineCard ─────────────────────────────────────────────────────────────────
-function WineCard({ w, onRetire, onEdit, compact=false }) {
+function WineCard({ w, onRetire, onEdit, onOpen, compact=false }) {
   const [confirm, setConfirm] = useState(false);
   const tipo = WINE_TYPES.find(t=>t.id===w.tipo)||WINE_TYPES[0];
   const now = new Date();
@@ -923,6 +1140,13 @@ function WineCard({ w, onRetire, onEdit, compact=false }) {
 
       {/* actions */}
       <div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>
+        {onOpen&&(
+          <button onClick={onOpen}
+            style={{background:T.btnBg,border:"none",borderRadius:6,
+              padding:"5px 14px",color:T.btnColor,cursor:"pointer",fontFamily:FONT,fontSize:12}}>
+            🍷 Abrí esta botella
+          </button>
+        )}
         {onEdit&&(
           <button onClick={onEdit}
             style={{background:"transparent",border:`1px solid ${T.borderDim}`,borderRadius:6,
@@ -952,7 +1176,7 @@ function WineCard({ w, onRetire, onEdit, compact=false }) {
 }
 
 // ─── CellDetail ───────────────────────────────────────────────────────────────
-function CellDetail({ bottles, cellIndex, onRemoveBottle, onAddMore, onStartMove, onEditBottle, onClose }) {
+function CellDetail({ bottles, cellIndex, onRemoveBottle, onAddMore, onStartMove, onEditBottle, onOpenBottle, onClose }) {
   return (
     <div style={modalWrap()}>
       <div style={{...modalBox(),width:"min(500px,96vw)"}}>
@@ -968,6 +1192,7 @@ function CellDetail({ bottles, cellIndex, onRemoveBottle, onAddMore, onStartMove
               w={w}
               onRetire={()=>onRemoveBottle(cellIndex,idx)}
               onEdit={()=>{ onEditBottle(w, cellIndex, idx); onClose(); }}
+              onOpen={onOpenBottle ? ()=>onOpenBottle(w, cellIndex, idx) : undefined}
             />
             <button
               onClick={()=>{ onStartMove(w, cellIndex[0], cellIndex[1], idx); onClose(); }}
@@ -989,7 +1214,7 @@ function CellDetail({ bottles, cellIndex, onRemoveBottle, onAddMore, onStartMove
 }
 
 // ─── ListView ─────────────────────────────────────────────────────────────────
-function ListView({ grid, onRemoveBottle, onHighlight, onEditBottle, onClose }) {
+function ListView({ grid, onRemoveBottle, onHighlight, onEditBottle, onOpenBottle, onClose }) {
   const [sortBy, setSortBy] = useState("nombre");
   const [filterTipo, setFilterTipo] = useState("");
   const [filterTag,  setFilterTag]  = useState("");
@@ -1080,6 +1305,7 @@ function ListView({ grid, onRemoveBottle, onHighlight, onEditBottle, onClose }) 
               <WineCard w={w} compact
                 onRetire={()=>onRemoveBottle([r,c],idx)}
                 onEdit={()=>{ onEditBottle(w,[r,c],idx); onClose(); }}
+                onOpen={onOpenBottle ? ()=>onOpenBottle(w,[r,c],idx) : undefined}
               />
             </div>
           ))}
@@ -1557,6 +1783,421 @@ function docToState(doc) {
   }
 }
 
+// ─── Abrí esta botella: registra consumo + nota de cata ───────────────────────
+function OpenBottleModal({ bottle, onConfirm, onClose }) {
+  const [fecha, setFecha]         = useState(today());
+  const [estrellas, setEstrellas] = useState(Number(bottle.estrellas)||0);
+  const [nota, setNota]           = useState("");
+  const [conQuien, setConQuien]   = useState("");
+  const [plato, setPlato]         = useState("");
+  const [recompra, setRecompra]   = useState(null);
+  const quedan = (Number(bottle.cantidad)||1) - 1;
+  return (
+    <div style={{...modalWrap(),zIndex:320}}>
+      <div style={modalBox()}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}}>
+          <h2 style={{margin:0,fontSize:19,color:T.accent,fontWeight:400,letterSpacing:1}}>🍷 Abriste {bottle.nombre}</h2>
+          <button onClick={onClose} style={{background:"transparent",border:"none",color:T.textDim,fontSize:22,cursor:"pointer"}}>✕</button>
+        </div>
+        <p style={{fontSize:12,color:T.textSub,margin:"0 0 16px"}}>
+          {bottle.bodega?bottle.bodega+" · ":""}{bottle.añada||""} — {quedan>0?`quedarán ${quedan} en la celda.`:"la celda quedará libre."}
+        </p>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 12px"}}>
+          <div style={{marginBottom:12}}>
+            <label style={lS()}>Fecha</label>
+            <input type="date" value={fecha} onChange={e=>setFecha(e.target.value)} style={{...iS(),colorScheme:T.isDark?"dark":"light"}}/>
+          </div>
+          <div style={{marginBottom:12}}>
+            <label style={lS()}>Con quién</label>
+            <input value={conQuien} onChange={e=>setConQuien(e.target.value)} placeholder="Familia, amigos…" style={iS()}/>
+          </div>
+        </div>
+        <div style={{marginBottom:12}}>
+          <label style={lS()}>Plato</label>
+          <input value={plato} onChange={e=>setPlato(e.target.value)} placeholder="¿Con qué lo acompañaste?" style={iS()}/>
+        </div>
+        <div style={{marginBottom:12}}>
+          <label style={lS()}>¿Qué tal estuvo?</label>
+          <StarRating value={estrellas} onChange={setEstrellas}/>
+        </div>
+        <div style={{marginBottom:12}}>
+          <label style={lS()}>Nota de cata</label>
+          <textarea value={nota} onChange={e=>setNota(e.target.value)} rows={3}
+            placeholder="Aromas, cuerpo, si estaba en su punto…" style={{...iS(),resize:"vertical"}}/>
+        </div>
+        <div style={{marginBottom:20}}>
+          <label style={lS()}>¿Volverías a comprarlo?</label>
+          <div style={{display:"flex",gap:8}}>
+            <button onClick={()=>setRecompra(true)} style={pill(T.green,recompra===true)}>👍 Sí, a la lista de compras</button>
+            <button onClick={()=>setRecompra(false)} style={pill(T.error,recompra===false)}>👎 No</button>
+          </div>
+        </div>
+        <div style={{display:"flex",gap:12}}>
+          <button onClick={()=>onConfirm({fecha,estrellas,nota,conQuien,plato,recompra:recompra===true})}
+            style={{...btnPrimary(),flex:1}}>Guardar en el historial</button>
+          <button onClick={onClose} style={btnGhost()}>Cancelar</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Historial de botellas abiertas ───────────────────────────────────────────
+function HistoryView({ historial, onDelete, onRebuy, onClose }) {
+  const [q, setQ] = useState("");
+  const list = [...historial].sort((a,b)=>(b.fecha||"").localeCompare(a.fecha||""))
+    .filter(h => !q || normTxt([h.nombre,h.bodega,h.cepa,h.conQuien,h.plato,h.nota].join(" ")).includes(normTxt(q)));
+  const gasto = historial.reduce((s,h)=>s+(Number(h.precio)||0),0);
+  const conNota = historial.filter(h=>h.estrellas>0);
+  const prom = conNota.length ? (conNota.reduce((s,h)=>s+h.estrellas,0)/conNota.length).toFixed(1) : "–";
+  const anio = new Date().getFullYear().toString();
+  const esteAnio = historial.filter(h=>(h.fecha||"").startsWith(anio)).length;
+  return (
+    <div style={{...modalWrap(),alignItems:"flex-start",zIndex:300}}>
+      <div style={{...modalBox(),width:"min(540px,96vw)",margin:"20px auto"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+          <h2 style={{margin:0,fontSize:18,color:T.accent,fontWeight:500,letterSpacing:1}}>📖 Botellas abiertas</h2>
+          <button onClick={onClose} style={{background:"transparent",border:"none",color:T.textDim,fontSize:22,cursor:"pointer"}}>✕</button>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginBottom:14}}>
+          {[["Total",historial.length],[`En ${anio}`,esteAnio],["Puntaje prom.",prom]].map(([l,v])=>(
+            <div key={l} style={{background:T.inputBg,border:`1px solid ${T.borderFaint}`,borderRadius:10,padding:"8px",textAlign:"center"}}>
+              <div style={{fontSize:20,color:T.accent}}>{v}</div>
+              <div style={{fontSize:10,color:T.textDim,letterSpacing:1}}>{l.toUpperCase()}</div>
+            </div>
+          ))}
+        </div>
+        {gasto>0&&<p style={{fontSize:11,color:T.green,margin:"0 0 10px"}}>Valor consumido: ${gasto.toLocaleString("es-CL")}</p>}
+        <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Buscar por vino, plato, persona…"
+          style={{...iS(),marginBottom:12,fontSize:13}}/>
+        {list.length===0&&<p style={{color:T.textFaint,textAlign:"center",padding:"20px 0",fontSize:13}}>
+          {historial.length===0?"Aún no registras botellas abiertas. Usa «🍷 Abrí esta botella» en una celda.":"Sin resultados"}</p>}
+        <div style={{maxHeight:"55vh",overflowY:"auto"}}>
+          {list.map(h=>{
+            const tipo=WINE_TYPES.find(t=>t.id===h.tipo)||WINE_TYPES[0];
+            return (
+              <div key={h.id} style={{border:`1px solid ${tipo.color}44`,background:tipo.color+"14",borderRadius:10,padding:"10px 14px",marginBottom:8}}>
+                <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
+                  <div style={{minWidth:0}}>
+                    <div style={{fontWeight:600,fontSize:15}}>{tipo.emoji} {h.nombre}</div>
+                    <div style={{fontSize:12,color:T.textSub}}>{[h.bodega,h.añada,h.cepa].filter(Boolean).join(" · ")}</div>
+                  </div>
+                  <div style={{fontSize:11,color:T.textDim,whiteSpace:"nowrap"}}>{h.fecha}</div>
+                </div>
+                {h.estrellas>0&&<div style={{fontSize:12,color:T.accent,marginTop:3}}>{"★".repeat(h.estrellas)}{"☆".repeat(5-h.estrellas)}</div>}
+                {(h.plato||h.conQuien)&&<div style={{fontSize:12,color:T.textSub,marginTop:3}}>
+                  {h.plato&&<>🍽️ {h.plato} </>}{h.conQuien&&<>· 👥 {h.conQuien}</>}</div>}
+                {h.nota&&<div style={{fontSize:12,fontStyle:"italic",color:T.textSub,marginTop:4}}>"{h.nota}"</div>}
+                <div style={{display:"flex",gap:8,marginTop:8}}>
+                  <button onClick={()=>onRebuy(h)} style={{background:"transparent",border:`1px solid ${T.green}88`,borderRadius:6,
+                    padding:"4px 10px",color:T.green,cursor:"pointer",fontFamily:FONT,fontSize:11}}>🛒 Volver a comprar</button>
+                  <button onClick={()=>{ if(window.confirm("¿Borrar este registro del historial?")) onDelete(h.id); }}
+                    style={{background:"transparent",border:`1px solid ${T.borderFaint}`,borderRadius:6,
+                    padding:"4px 10px",color:T.textDim,cursor:"pointer",fontFamily:FONT,fontSize:11}}>Borrar</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Lista de deseos / compras ────────────────────────────────────────────────
+function WishlistView({ wishlist, onSave, onClose }) {
+  const empty = { nombre:"", bodega:"", precio:"", donde:"", notas:"" };
+  const [nuevo, setNuevo] = useState(empty);
+  const pendientes = wishlist.filter(w=>!w.comprado);
+  const total = pendientes.reduce((s,w)=>s+(Number(w.precio)||0),0);
+  const add = () => {
+    if (!nuevo.nombre.trim()) return;
+    onSave([{ ...nuevo, id:newId(), fecha:today(), comprado:false }, ...wishlist]);
+    setNuevo(empty);
+  };
+  const upd = (id, patch) => onSave(wishlist.map(w=>w.id===id?{...w,...patch}:w));
+  return (
+    <div style={{...modalWrap(),alignItems:"flex-start",zIndex:300}}>
+      <div style={{...modalBox(),width:"min(520px,96vw)",margin:"20px auto"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+          <h2 style={{margin:0,fontSize:18,color:T.accent,fontWeight:500,letterSpacing:1}}>🛒 Lista de deseos</h2>
+          <button onClick={onClose} style={{background:"transparent",border:"none",color:T.textDim,fontSize:22,cursor:"pointer"}}>✕</button>
+        </div>
+        <div style={{background:T.inputBg,border:`1px solid ${T.borderFaint}`,borderRadius:10,padding:12,marginBottom:14}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+            <input value={nuevo.nombre} onChange={e=>setNuevo({...nuevo,nombre:e.target.value})} placeholder="Vino *" style={{...iS(),fontSize:13}}/>
+            <input value={nuevo.bodega} onChange={e=>setNuevo({...nuevo,bodega:e.target.value})} placeholder="Bodega" style={{...iS(),fontSize:13}}/>
+            <input type="number" min="0" value={nuevo.precio} onChange={e=>setNuevo({...nuevo,precio:e.target.value})} placeholder="Precio $" style={{...iS(),fontSize:13}}/>
+            <input value={nuevo.donde} onChange={e=>setNuevo({...nuevo,donde:e.target.value})} placeholder="Dónde comprar" style={{...iS(),fontSize:13}}/>
+          </div>
+          <input value={nuevo.notas} onChange={e=>setNuevo({...nuevo,notas:e.target.value})} placeholder="Notas (quién lo recomendó, para qué ocasión…)"
+            onKeyDown={e=>e.key==="Enter"&&add()} style={{...iS(),fontSize:13,marginTop:8}}/>
+          <button onClick={add} disabled={!nuevo.nombre.trim()}
+            style={{...btnPrimary(),width:"100%",marginTop:8,fontSize:13,padding:9,opacity:nuevo.nombre.trim()?1:0.5}}>+ Agregar a la lista</button>
+        </div>
+        <div style={{fontSize:12,color:T.textSub,marginBottom:8}}>
+          {pendientes.length} por comprar{total>0?` · total estimado $${total.toLocaleString("es-CL")}`:""}
+        </div>
+        {wishlist.length===0&&<p style={{color:T.textFaint,textAlign:"center",padding:"16px 0",fontSize:13}}>Lista vacía.</p>}
+        <div style={{maxHeight:"45vh",overflowY:"auto"}}>
+          {[...pendientes, ...wishlist.filter(w=>w.comprado)].map(w=>(
+            <div key={w.id} style={{display:"flex",gap:10,alignItems:"flex-start",padding:"9px 4px",borderBottom:`1px solid ${T.borderFaint}`,opacity:w.comprado?0.5:1}}>
+              <input type="checkbox" checked={!!w.comprado} onChange={e=>upd(w.id,{comprado:e.target.checked})}
+                style={{marginTop:4,width:18,height:18,accentColor:T.green,cursor:"pointer"}}/>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:14,fontWeight:600,textDecoration:w.comprado?"line-through":"none"}}>{w.nombre}</div>
+                <div style={{fontSize:12,color:T.textSub}}>
+                  {[w.bodega, w.donde&&("📍 "+w.donde), Number(w.precio)>0&&("$"+Number(w.precio).toLocaleString("es-CL"))].filter(Boolean).join(" · ")}
+                </div>
+                {w.notas&&<div style={{fontSize:11,color:T.textDim,fontStyle:"italic"}}>{w.notas}</div>}
+              </div>
+              <button onClick={()=>onSave(wishlist.filter(x=>x.id!==w.id))}
+                style={{background:"transparent",border:"none",color:T.textDim,cursor:"pointer",fontSize:16}}>🗑</button>
+            </div>
+          ))}
+        </div>
+        {wishlist.some(w=>w.comprado)&&(
+          <button onClick={()=>onSave(wishlist.filter(w=>!w.comprado))}
+            style={{...btnGhost(),width:"100%",marginTop:12,fontSize:12,padding:8}}>Limpiar comprados</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Alerta de vinos para abrir pronto ────────────────────────────────────────
+function AlertaVinos({ grid, onHighlight }) {
+  const [open, setOpen] = useState(false);
+  const [hidden, setHidden] = useState(()=>{ try { return sessionStorage.getItem("mi_cava_alerta")==="1"; } catch(e){ return false; } });
+  const items = useMemo(()=>{
+    const out=[];
+    grid.forEach((row,r)=>row.forEach((cell,c)=>{
+      if(!Array.isArray(cell)) return;
+      cell.forEach(w=>{ const st=getDrinkingStatus(w);
+        if(st&&["vencido","proximo","maduro"].includes(st.level)) out.push({w,r,c,st}); });
+    }));
+    return out.sort((a,b)=>MADUREZ_RANK.indexOf(a.st.level)-MADUREZ_RANK.indexOf(b.st.level));
+  },[grid]);
+  if (hidden || items.length===0) return null;
+  const urgentes = items.filter(i=>i.st.level!=="maduro").length;
+  return (
+    <div style={{maxWidth:520,margin:"0 auto 14px",background:T.isDark?"#2a140088":"#fff4e0",
+      border:`1px solid ${urgentes?T.error:"#e0a030"}88`,borderRadius:12,padding:"10px 14px"}}>
+      <div style={{display:"flex",alignItems:"center",gap:8}}>
+        <span style={{flex:1,fontSize:13,color:T.text,cursor:"pointer"}} onClick={()=>setOpen(o=>!o)}>
+          ⏰ <strong>{items.length}</strong> vino{items.length!==1?"s":""} para abrir pronto
+          {urgentes>0&&<span style={{color:T.error}}> · {urgentes} urgente{urgentes!==1?"s":""}</span>}
+          <span style={{color:T.textDim}}> {open?"▴":"▾"}</span>
+        </span>
+        <button onClick={()=>{ setHidden(true); try{sessionStorage.setItem("mi_cava_alerta","1");}catch(e){} }}
+          title="Ocultar por ahora" style={{background:"transparent",border:"none",color:T.textDim,cursor:"pointer",fontSize:16}}>✕</button>
+      </div>
+      {open&&(
+        <div style={{marginTop:8}}>
+          {items.map(({w,r,c,st},i)=>(
+            <div key={i} onClick={()=>onHighlight(r,c)}
+              style={{display:"flex",justifyContent:"space-between",gap:8,padding:"6px 0",
+                borderTop:`1px solid ${T.borderFaint}`,cursor:"pointer",fontSize:12}}>
+              <span style={{color:T.text,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+                {w.nombre}{w.añada?` ${w.añada}`:""} <span style={{color:T.textDim}}>· {String.fromCharCode(65+c)}{r+1}</span>
+              </span>
+              <span style={{color:st.color,whiteSpace:"nowrap"}}>{st.label}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Compartir cava (link de solo lectura) ────────────────────────────────────
+function ShareModal({ uid, nombre, shareId, shareOpts, getState, onChange, onClose }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [copied, setCopied] = useState(false);
+  const precios = !!(shareOpts && shareOpts.precios);
+  const url = shareId ? shareUrl(shareId) : "";
+  const run = async (fn) => { setBusy(true); setErr(""); try { await fn(); } catch(e) { console.error(e); setErr(fbErrMsg(e)); } finally { setBusy(false); } };
+  const crear = () => run(async ()=>{
+    const id = newId(12);
+    await fbPublicRef(id).set(publicPayload({...getState(), shareOpts}, uid, nombre));
+    onChange({ shareId:id, shareOpts });
+  });
+  const togglePrecios = () => run(async ()=>{
+    const opts = { ...shareOpts, precios:!precios };
+    if (shareId) await fbPublicRef(shareId).set(publicPayload({...getState(), shareOpts:opts}, uid, nombre));
+    onChange({ shareId, shareOpts:opts });
+  });
+  const detener = () => run(async ()=>{
+    if (!window.confirm("¿Dejar de compartir? El link dejará de funcionar.")) return;
+    await fbPublicRef(shareId).delete();
+    onChange({ shareId:"", shareOpts });
+  });
+  const copiar = async () => {
+    try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(()=>setCopied(false),2000); }
+    catch(e) { window.prompt("Copia este link:", url); }
+  };
+  return (
+    <div style={{...modalWrap(),zIndex:300}}>
+      <div style={modalBox()}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <h2 style={{margin:0,fontSize:18,color:T.accent,fontWeight:500,letterSpacing:1}}>🔗 Compartir cava</h2>
+          <button onClick={onClose} style={{background:"transparent",border:"none",color:T.textDim,fontSize:22,cursor:"pointer"}}>✕</button>
+        </div>
+        <p style={{fontSize:13,color:T.textSub,margin:"0 0 14px",lineHeight:1.5}}>
+          Crea un link de <strong>solo lectura</strong>: quien lo abra ve tu cava y tus vinos sin poder modificar nada,
+          y sin necesidad de cuenta. Se actualiza solo cada vez que cambias algo.
+        </p>
+        <label style={{display:"flex",alignItems:"center",gap:8,fontSize:13,color:T.text,marginBottom:14,cursor:"pointer"}}>
+          <input type="checkbox" checked={precios} onChange={togglePrecios} disabled={busy} style={{width:18,height:18,accentColor:T.accent}}/>
+          Mostrar precios a quien vea el link
+        </label>
+        {shareId ? (
+          <>
+            <div style={{...iS(),fontSize:12,wordBreak:"break-all",marginBottom:10}}>{url}</div>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+              <button onClick={copiar} style={{...btnPrimary(),flex:1,fontSize:13}}>{copied?"✓ Copiado":"Copiar link"}</button>
+              {navigator.share&&<button onClick={()=>navigator.share({title:"Mi Cava",text:"Mira mi cava de vinos",url}).catch(()=>{})}
+                style={{...btnGhost(),fontSize:13}}>Enviar…</button>}
+            </div>
+            <button onClick={detener} disabled={busy}
+              style={{...btnGhost(),width:"100%",marginTop:12,fontSize:12,padding:8,color:T.error}}>Dejar de compartir</button>
+          </>
+        ) : (
+          <button onClick={crear} disabled={busy} style={{...btnPrimary(),width:"100%",opacity:busy?0.6:1}}>
+            {busy?"Creando…":"Crear link para compartir"}
+          </button>
+        )}
+        {err&&<p style={{fontSize:12,color:T.error,marginTop:10}}>{err}</p>}
+      </div>
+    </div>
+  );
+}
+
+// ─── Respaldos ────────────────────────────────────────────────────────────────
+function BackupModal({ uid, getState, onRestore, onClose }) {
+  const [list, setList] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(()=>{ fbGetBackups(uid).then(setList).catch(e=>{ setErr(fbErrMsg(e)); setList([]); }); },[uid]);
+  const countB = st => (st.grid||[]).flat().filter(Array.isArray).flat().length;
+  const crear = async () => {
+    setBusy(true); setErr("");
+    try { setList(await fbPushBackup(uid, getState(), "manual")); }
+    catch(e) { setErr(fbErrMsg(e)); } finally { setBusy(false); }
+  };
+  const descargar = (b) => {
+    const blob = new Blob([JSON.stringify(b.state,null,2)],{type:"application/json"});
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = `mi-cava-respaldo-${b.fecha.slice(0,10)}.json`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(a.href);
+  };
+  const restaurar = async (b) => {
+    if (!window.confirm(`¿Restaurar el respaldo del ${new Date(b.fecha).toLocaleString("es-CL")}? Tu cava actual se guardará antes como respaldo.`)) return;
+    setBusy(true); setErr("");
+    try { await fbPushBackup(uid, getState(), "antes de restaurar"); await onRestore(b.state); onClose(); }
+    catch(e) { setErr(fbErrMsg(e)); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{...modalWrap(),zIndex:300}}>
+      <div style={modalBox()}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+          <h2 style={{margin:0,fontSize:18,color:T.accent,fontWeight:500,letterSpacing:1}}>💾 Respaldos</h2>
+          <button onClick={onClose} style={{background:"transparent",border:"none",color:T.textDim,fontSize:22,cursor:"pointer"}}>✕</button>
+        </div>
+        <p style={{fontSize:12,color:T.textSub,margin:"0 0 12px",lineHeight:1.5}}>
+          Se crea un respaldo automático cada semana al abrir la app. Se guardan los últimos {MAX_BACKUPS}.
+          Puedes descargar cualquiera como archivo JSON para guardarlo en tu Drive.
+        </p>
+        <button onClick={crear} disabled={busy} style={{...btnPrimary(),width:"100%",marginBottom:12,fontSize:13,opacity:busy?0.6:1}}>
+          {busy?"Trabajando…":"Crear respaldo ahora"}
+        </button>
+        {list===null&&<p style={{fontSize:12,color:T.textDim,textAlign:"center"}}>Cargando…</p>}
+        {list&&list.length===0&&!err&&<p style={{fontSize:12,color:T.textFaint,textAlign:"center"}}>Aún no hay respaldos.</p>}
+        {list&&list.map((b,i)=>(
+          <div key={b.fecha+i} style={{display:"flex",alignItems:"center",gap:8,padding:"9px 0",borderTop:`1px solid ${T.borderFaint}`}}>
+            <div style={{flex:1}}>
+              <div style={{fontSize:13,color:T.text}}>{new Date(b.fecha).toLocaleString("es-CL",{dateStyle:"medium",timeStyle:"short"})}</div>
+              <div style={{fontSize:11,color:T.textDim}}>{countB(b.state)} botellas · {b.motivo||""}</div>
+            </div>
+            <button onClick={()=>descargar(b)} title="Descargar JSON"
+              style={{background:"transparent",border:`1px solid ${T.borderDim}`,borderRadius:6,padding:"4px 9px",color:T.textSub,cursor:"pointer",fontSize:13}}>⬇</button>
+            <button onClick={()=>restaurar(b)} disabled={busy}
+              style={{background:"transparent",border:`1px solid ${T.green}88`,borderRadius:6,padding:"4px 9px",color:T.green,cursor:"pointer",fontSize:12,fontFamily:FONT}}>Restaurar</button>
+          </div>
+        ))}
+        {err&&<p style={{fontSize:12,color:T.error,marginTop:10}}>{err}</p>}
+      </div>
+    </div>
+  );
+}
+
+// ─── Vista pública de solo lectura (?ver=ID) ──────────────────────────────────
+function SharedCavaView({ shareId }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [cell, setCell] = useState(null);
+  useEffect(()=>{
+    fbPublicRef(shareId).get().then(snap=>{
+      if (!snap.exists) { setErr("Este link ya no está disponible."); return; }
+      const d = snap.data();
+      try { setData({ ...JSON.parse(d.data), nombre:d.nombre, updatedAt:d.updatedAt }); }
+      catch(e) { setErr("No se pudo leer la cava compartida."); }
+    }).catch(e=>{ console.error(e); setErr("No se pudo abrir la cava compartida."); });
+  },[shareId]);
+  const wrap = { minHeight:"100vh", background:T.bg, fontFamily:FONT, color:T.text, padding:"22px 16px 48px" };
+  if (err) return <div style={{...wrap,textAlign:"center",padding:"80px 16px 48px"}}><div style={{fontSize:40}}>🍷</div><p style={{color:T.textSub,marginTop:12}}>{err}</p></div>;
+  if (!data) return <div style={{...wrap,textAlign:"center",padding:"80px 16px 48px",color:T.textSub}}>Cargando cava…</div>;
+  const bottles = data.grid.flat().filter(Array.isArray).flat();
+  const isHc = data.shape==="honeycomb";
+  return (
+    <div style={wrap}>
+      <div style={{textAlign:"center",marginBottom:16}}>
+        <h1 style={{fontSize:26,fontWeight:300,letterSpacing:4,color:T.accent,margin:"0 0 4px"}}>
+          {data.nombre ? `CAVA DE ${data.nombre.toUpperCase()}` : "CAVA COMPARTIDA"}
+        </h1>
+        <p style={{fontSize:11,color:T.textDim,letterSpacing:1}}>
+          {bottles.length} botellas · solo lectura{data.updatedAt?` · actualizada ${new Date(data.updatedAt).toLocaleDateString("es-CL")}`:""}
+        </p>
+      </div>
+      <div style={{display:"flex",justifyContent:"center",overflowX:"auto",marginBottom:14}}>
+        <div style={{display:"grid",gridTemplateColumns:`repeat(${data.cols},minmax(32px,46px))`,gap:isHc?3:4,
+          padding:"14px 18px",background:T.gridBg,border:`1px solid ${T.gridBorder}`,borderRadius:14}}>
+          {data.grid.map((row,r)=>row.map((c,ci)=>{
+            const dis = c==="__disabled__"; const b = Array.isArray(c)?c:[];
+            const col = b.length ? (WINE_TYPES.find(t=>t.id===b[0].tipo)||WINE_TYPES[0]).color : null;
+            return (
+              <div key={`${r}-${ci}`} onClick={()=>b.length&&setCell(b)}
+                style={{aspectRatio:isHc?"1/1.15":"1/2.4",borderRadius:isHc?8:4,cursor:b.length?"pointer":"default",
+                  transform:isHc&&r%2===1?"translateX(50%)":"none",
+                  background:dis?"transparent":col?`linear-gradient(160deg,${col}cc,${col}77)`:T.cellEmpty,
+                  border:dis?"none":col?`1px solid ${col}88`:`1px dashed ${T.gridBorder}`,
+                  display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
+                {b.length>0&&<span style={{fontSize:11}}>{(WINE_TYPES.find(t=>t.id===b[0].tipo)||WINE_TYPES[0]).emoji}</span>}
+                {b.length>1&&<span style={{fontSize:8,color:"#fff"}}>×{b.length}</span>}
+              </div>
+            );
+          }))}
+        </div>
+      </div>
+      <p style={{textAlign:"center",fontSize:11,color:T.textFaint}}>Toca una celda para ver sus vinos</p>
+      <p style={{textAlign:"center",marginTop:20}}>
+        <a href={location.pathname} style={{color:T.accent,fontSize:13}}>Crear mi propia cava →</a>
+      </p>
+      {cell&&(
+        <div style={modalWrap()} onClick={()=>setCell(null)}>
+          <div style={modalBox()} onClick={e=>e.stopPropagation()}>
+            <div style={{display:"flex",justifyContent:"flex-end"}}>
+              <button onClick={()=>setCell(null)} style={{background:"transparent",border:"none",color:T.textDim,fontSize:22,cursor:"pointer"}}>✕</button>
+            </div>
+            {cell.map((w,i)=><WineCard key={i} w={w}/>)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── ThemePicker ──────────────────────────────────────────────────────────────
 function ThemePicker({ currentId, onPick, onClose }) {
   return (
@@ -1645,6 +2286,28 @@ function CavaApp() {
   const [dragOver,     setDragOver]     = useState(null);
   const [editTarget,   setEditTarget]   = useState(null); // {bottle, cellIndex, bottleIdx}
   const [layoutEdit,   setLayoutEdit]   = useState(false); // toggle-cell-block mode
+  // historial, deseos, compartir, respaldos, mapa de calor
+  const [historial,    setHistorial]    = useState([]);
+  const [wishlist,     setWishlist]     = useState([]);
+  const [shareId,      setShareId]      = useState("");
+  const [shareOpts,    setShareOpts]    = useState({precios:false});
+  const [heatMode,     setHeatMode]     = useState("tipo");
+  const [openTarget,   setOpenTarget]   = useState(null); // {bottle, cellIndex, idx}
+  const [showHistory,  setShowHistory]  = useState(false);
+  const [showWish,     setShowWish]     = useState(false);
+  const [showShare,    setShowShare]    = useState(false);
+  const [showBackups,  setShowBackups]  = useState(false);
+  const [toast,        setToast]        = useState("");
+  const autoBackupRef = useRef(false);
+
+  // Aplica un estado completo leído de Firestore / importado / restaurado
+  const applyState = (p) => {
+    setCols(p.cols); setRows(p.rows); setShape(p.shape || "rectangle"); setGrid(p.grid);
+    setHistorial(Array.isArray(p.historial) ? p.historial : []);
+    setWishlist(Array.isArray(p.wishlist) ? p.wishlist : []);
+    setShareId(p.shareId || ""); setShareOpts(p.shareOpts || {precios:false});
+    setConfigured(true);
+  };
   const touchDragRef = useRef(null);
   const importRef    = useRef(null);
   const unsubRef     = useRef(null);
@@ -1680,9 +2343,7 @@ function CavaApp() {
         if (snap.exists) {
           const parsed = docToState(snap.data());
           if (parsed && parsed.cols && parsed.rows && parsed.grid) {
-            setCols(parsed.cols); setRows(parsed.rows);
-            setShape(parsed.shape || "rectangle");
-            setGrid(parsed.grid); setConfigured(true);
+            applyState(parsed);
             setCavaLoading(false);
             return;
           }
@@ -1706,11 +2367,7 @@ function CavaApp() {
           const parsed = docToState(raw);
           console.log("Parsed state:", parsed ? `${parsed.cols}x${parsed.rows}, bottles: ${parsed.grid ? parsed.grid.flat().filter(Array.isArray).flat().length : 0}` : "null");
           if (parsed && parsed.cols && parsed.rows && parsed.grid) {
-            setCols(parsed.cols);
-            setRows(parsed.rows);
-            setShape(parsed.shape || "rectangle");
-            setGrid(parsed.grid);
-            setConfigured(true);
+            applyState(parsed);
           } else {
             console.warn("Parsed state invalid, going to Setup");
             setConfigured(false);
@@ -1745,6 +2402,10 @@ function CavaApp() {
       console.log("Saving to Firestore:", user.uid, `${state.cols}x${state.rows}`, "bottles:", state.grid.flat().filter(Array.isArray).flat().length);
       await fbSave(user.uid, payload);
       console.log("Firestore save OK");
+      if (state.shareId) {
+        fbPublicRef(state.shareId).set(publicPayload(state, user.uid, user.displayName || ""))
+          .catch(e => console.warn("Share update:", e.code || e.message));
+      }
     } catch(e) {
       console.error("Firestore save error:", e.code, e.message);
       const msgs = {
@@ -1767,16 +2428,61 @@ function CavaApp() {
   useEffect(() => { rowsRef.current  = rows;  }, [rows]);
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { gridRef.current  = grid;  }, [grid]);
+  const histRef      = useRef(historial);
+  const wishRef      = useRef(wishlist);
+  const shareIdRef   = useRef(shareId);
+  const shareOptsRef = useRef(shareOpts);
+  useEffect(() => { histRef.current      = historial; }, [historial]);
+  useEffect(() => { wishRef.current      = wishlist;  }, [wishlist]);
+  useEffect(() => { shareIdRef.current   = shareId;   }, [shareId]);
+  useEffect(() => { shareOptsRef.current = shareOpts; }, [shareOpts]);
+
+  // Estado completo actual (siempre fresco, desde refs)
+  const currentState = (over={}) => ({
+    cols: colsRef.current, rows: rowsRef.current, shape: shapeRef.current, grid: gridRef.current,
+    historial: histRef.current, wishlist: wishRef.current,
+    shareId: shareIdRef.current, shareOpts: shareOptsRef.current,
+    ...over,
+  });
+
+  // Guarda cambios parciales (historial, deseos, compartir, grilla) sin perder lo demás
+  const persistState = (over) => {
+    if ("grid"      in over) { gridRef.current      = over.grid;      setGrid(over.grid); }
+    if ("historial" in over) { histRef.current      = over.historial; setHistorial(over.historial); }
+    if ("wishlist"  in over) { wishRef.current      = over.wishlist;  setWishlist(over.wishlist); }
+    if ("shareId"   in over) { shareIdRef.current   = over.shareId;   setShareId(over.shareId); }
+    if ("shareOpts" in over) { shareOptsRef.current = over.shareOpts; setShareOpts(over.shareOpts); }
+    return saveToCloud(currentState(over));
+  };
+
+  // Toast corto
+  useEffect(()=>{ if(!toast) return; const t=setTimeout(()=>setToast(""),2600); return ()=>clearTimeout(t); },[toast]);
+
+  // Respaldo automático semanal
+  useEffect(()=>{
+    if (!user) { autoBackupRef.current = false; return; }
+    if (!configured || autoBackupRef.current) return;
+    const t = setTimeout(async ()=>{
+      autoBackupRef.current = true;
+      try {
+        const st = currentState();
+        if (!st.grid || st.grid.flat().filter(Array.isArray).flat().length===0) return;
+        const list = await fbGetBackups(user.uid);
+        const last = list[0] ? new Date(list[0].fecha) : null;
+        if (!last || (Date.now()-last)/86400000 >= 7) {
+          await fbPushBackup(user.uid, st, "automático semanal");
+          console.log("Respaldo semanal creado");
+        }
+      } catch(e) { console.warn("Auto-backup:", e.code || e.message); }
+    }, 4000);
+    return ()=>clearTimeout(t);
+  },[user, configured]);
 
   // persistGrid: always uses fresh state from refs
   const persistGrid = useCallback((newGrid) => {
+    gridRef.current = newGrid;
     setGrid(newGrid);
-    saveToCloud({
-      cols:  colsRef.current,
-      rows:  rowsRef.current,
-      shape: shapeRef.current,
-      grid:  newGrid,
-    });
+    saveToCloud(currentState({ grid: newGrid }));
   }, [saveToCloud]);
 
   // ── Highlight timeout ────────────────────────────────────────────────────────
@@ -1805,8 +2511,8 @@ function CavaApp() {
     setShape(state.shape);
     setGrid(state.grid);
     setConfigured(true);
-    // Save with explicit values — no stale closure
-    saveToCloud(state);
+    // Save with explicit values — no stale closure (conserva historial y deseos)
+    saveToCloud(currentState(state));
   };
 
   // ── Cell click ───────────────────────────────────────────────────────────────
@@ -1859,6 +2565,41 @@ function CavaApp() {
     newGrid[r][c]=newGrid[r][c].filter((_,i)=>i!==idx);
     persistGrid(newGrid);
   },[grid,persistGrid]);
+
+  // ── Abrí esta botella ────────────────────────────────────────────────────────
+  const handleOpenBottle = (entry) => {
+    if (!openTarget) return;
+    const { cellIndex:[r,c], idx } = openTarget;
+    const g = gridRef.current.map(row=>row.map(cell=>Array.isArray(cell)?[...cell]:cell));
+    const cur = Array.isArray(g[r]?.[c]) ? g[r][c][idx] : null;
+    if (!cur) { setOpenTarget(null); return; }
+    const cant = Number(cur.cantidad) || 1;
+    if (cant > 1) g[r][c][idx] = { ...cur, cantidad:cant-1, estrellas: entry.estrellas || cur.estrellas };
+    else g[r][c] = g[r][c].filter((_,i)=>i!==idx);
+    const h = { id:newId(), fecha:entry.fecha, nombre:cur.nombre, bodega:cur.bodega||"", añada:cur.añada||"",
+      tipo:cur.tipo, cepa:cur.cepa||"", precio:cur.precio||"", foto:cur.foto||"",
+      estrellas:entry.estrellas||0, nota:entry.nota, conQuien:entry.conQuien, plato:entry.plato,
+      celda:`${String.fromCharCode(65+c)}${r+1}` };
+    const over = { grid:g, historial:[h, ...histRef.current] };
+    if (entry.recompra) over.wishlist = [{ id:newId(), nombre:cur.nombre, bodega:cur.bodega||"", precio:cur.precio||"",
+      donde:"", notas:"Volver a comprar", fecha:today(), comprado:false }, ...wishRef.current];
+    persistState(over);
+    setOpenTarget(null);
+    setToast(entry.recompra ? "🍷 Registrado · agregado a la lista de compras" : "🍷 Registrado en el historial");
+  };
+  const handleRebuy = (h) => {
+    persistState({ wishlist:[{ id:newId(), nombre:h.nombre, bodega:h.bodega||"", precio:h.precio||"",
+      donde:"", notas:"Volver a comprar", fecha:today(), comprado:false }, ...wishRef.current] });
+    setToast("🛒 Agregado a la lista de deseos");
+  };
+  const handleRestore = async (st) => {
+    const full = currentState({ ...st, shareId:shareIdRef.current, shareOpts:shareOptsRef.current });
+    colsRef.current=full.cols; rowsRef.current=full.rows; shapeRef.current=full.shape||"rectangle"; gridRef.current=full.grid;
+    histRef.current=full.historial||[]; wishRef.current=full.wishlist||[];
+    applyState(full);
+    await saveToCloud(full);
+    setToast("💾 Respaldo restaurado");
+  };
 
   // ── Move bottle ──────────────────────────────────────────────────────────────
   const handleMoveBottle = useCallback((destR,destC)=>{
@@ -1920,7 +2661,7 @@ function CavaApp() {
 
   // ── Export / Import ──────────────────────────────────────────────────────────
   const handleExport=()=>{
-    const data=JSON.stringify({cols,rows,shape,grid},null,2);
+    const data=JSON.stringify({cols,rows,shape,grid,historial,wishlist},null,2);
     const blob=new Blob([data],{type:"application/json"});
     const url=URL.createObjectURL(blob);
     const a=document.createElement("a");
@@ -1940,7 +2681,9 @@ function CavaApp() {
         const iRows  = Number(d.rows);
         const iShape = d.shape || "rectangle";
         const iGrid  = d.grid;
-        const state  = { cols:iCols, rows:iRows, shape:iShape, grid:iGrid };
+        const state  = currentState({ cols:iCols, rows:iRows, shape:iShape, grid:iGrid,
+          historial: Array.isArray(d.historial) ? d.historial : histRef.current,
+          wishlist:  Array.isArray(d.wishlist)  ? d.wishlist  : wishRef.current });
 
         if (user) {
           setSyncing(true); setSaveError("");
@@ -1949,15 +2692,13 @@ function CavaApp() {
             if (!payload) throw new Error("Serialización fallida");
             await fbSave(user.uid, payload);
             // Update local state only after confirmed cloud save
-            setCols(iCols); setRows(iRows); setShape(iShape);
-            setGrid(iGrid); setConfigured(true);
+            applyState(state);
           } catch(err) {
             console.error("Import save error:", err.code, err.message);
             setSaveError(`Error al guardar: ${err.code || err.message}`);
           } finally { setSyncing(false); }
         } else {
-          setCols(iCols); setRows(iRows); setShape(iShape);
-          setGrid(iGrid); setConfigured(true);
+          applyState(state);
         }
       } catch(err) {
         console.error("Import parse error:", err);
@@ -1973,6 +2714,7 @@ function CavaApp() {
   const ocupadas    = useMemo(()=>grid.flat().filter(c=>Array.isArray(c)&&c.length>0).length,[grid]);
   const totalBotellas = allBottles.length;
   const totalValor    = allBottles.reduce((s,w)=>(s+(Number(w.precio)||0)*(Number(w.cantidad)||1)),0);
+  const maxCellVal    = useMemo(()=>Math.max(1,...grid.flat().filter(Array.isArray).map(cellValue)),[grid]);
   const wineStats     = WINE_TYPES.map(t=>({...t,count:allBottles.filter(w=>w.tipo===t.id).length})).filter(t=>t.count>0);
 
   // ── Loading ──────────────────────────────────────────────────────────────────
@@ -2005,9 +2747,7 @@ function CavaApp() {
               if (snap.exists) {
                 const parsed = docToState(snap.data());
                 if (parsed && parsed.cols && parsed.rows && parsed.grid) {
-                  setCols(parsed.cols); setRows(parsed.rows);
-                  setShape(parsed.shape || "rectangle");
-                  setGrid(parsed.grid); setConfigured(true);
+                  applyState(parsed);
                   setCavaLoading(false);
                   return;
                 }
@@ -2136,6 +2876,25 @@ function CavaApp() {
             📊
           </button>
           {[
+            ["📖","Botellas abiertas",()=>setShowHistory(true)],
+            ["🛒","Lista de deseos",()=>setShowWish(true)],
+            ["🔗","Compartir cava",()=>setShowShare(true)],
+            ["💾","Respaldos",()=>setShowBackups(true)],
+          ].map(([lbl,title,fn])=>(
+            <button key={lbl} title={title} onClick={()=>{ window.scrollTo({top:0,behavior:"smooth"}); fn(); }}
+              style={{background:T.surfaceS,border:`1px solid ${T.borderDim}`,borderRadius:8,position:"relative",
+                padding:"7px 13px",color:T.textSub,cursor:"pointer",fontSize:15,fontFamily:FONT}}>
+              {lbl}
+              {lbl==="🛒"&&wishlist.filter(w=>!w.comprado).length>0&&(
+                <span style={{position:"absolute",top:-6,right:-6,background:T.accent,color:T.isDark?"#000":"#fff",
+                  borderRadius:10,fontSize:9,padding:"1px 5px",fontWeight:700}}>{wishlist.filter(w=>!w.comprado).length}</span>
+              )}
+              {lbl==="🔗"&&shareId&&(
+                <span style={{position:"absolute",top:-4,right:-4,width:8,height:8,borderRadius:4,background:T.green}}/>
+              )}
+            </button>
+          ))}
+          {[
             ["⬇", handleExport],
             ["⬆", ()=>importRef.current?.click()],
           ].map(([lbl,fn])=>(
@@ -2163,7 +2922,7 @@ function CavaApp() {
           <button onClick={()=>{
             const ok=window.confirm("¿Reconfigurar la cava? Se perderán todos los vinos.");
             if(ok){
-              const emptyState={cols:colsRef.current,rows:rowsRef.current,shape:shapeRef.current,grid:[]};
+              const emptyState=currentState({grid:[]});
               saveToCloud(emptyState);
               setConfigured(false);
               setGrid([]);
@@ -2176,6 +2935,9 @@ function CavaApp() {
         </div>
       </div>
 
+      {/* Vinos para abrir pronto */}
+      <AlertaVinos grid={grid} onHighlight={(r,c)=>{ setHighlighted([r,c]); }}/>
+
       {/* Stats */}
       {wineStats.length>0&&(
         <div style={{display:"flex",gap:7,justifyContent:"center",flexWrap:"wrap",marginBottom:14}}>
@@ -2187,6 +2949,19 @@ function CavaApp() {
           ))}
         </div>
       )}
+
+      {/* Selector de mapa de calor */}
+      <div style={{display:"flex",gap:6,justifyContent:"center",alignItems:"center",flexWrap:"wrap",marginBottom:10}}>
+        <span style={{fontSize:10,color:T.textDim,letterSpacing:1}}>COLOREAR POR:</span>
+        {HEAT_MODES.map(m=>(
+          <button key={m.id} onClick={()=>setHeatMode(m.id)}
+            style={{background:heatMode===m.id?T.gridBorder:"transparent",
+              border:`1px solid ${heatMode===m.id?T.textDim:T.borderFaint}`,borderRadius:14,
+              padding:"3px 11px",color:heatMode===m.id?T.accent:T.textDim,cursor:"pointer",fontSize:11,fontFamily:FONT}}>
+            {m.label}
+          </button>
+        ))}
+      </div>
 
       {/* Grid */}
       <div style={{display:"flex",justifyContent:"center",marginBottom:14,overflowX:"auto",padding:"4px 0"}}>
@@ -2217,6 +2992,15 @@ function CavaApp() {
               bottles.forEach(w=>freq[w.tipo]=(freq[w.tipo]||0)+1);
               const dom=Object.entries(freq).sort((a,b)=>b[1]-a[1])[0][0];
               bgC=(WINE_TYPES.find(t=>t.id===dom)||WINE_TYPES[0]).color;
+              if(heatMode==="valor"){
+                const v=cellValue(bottles);
+                bgC=v>0?hexLerp("#a8c49a","#0f7a32",v/maxCellVal):MADUREZ_COLORS.none;
+              } else if(heatMode==="madurez"){
+                bgC=MADUREZ_COLORS[cellMadurez(bottles)];
+              } else if(heatMode==="puntaje"){
+                const pt=cellPuntaje(bottles);
+                bgC=pt>0?hexLerp("#b8a888","#ffb800",(pt-1)/4):MADUREZ_COLORS.none;
+              }
             }
             const venc=!isEmpty&&bottles.some(w=>w.guardaHasta&&new Date(w.guardaHasta)<new Date());
 
@@ -2318,7 +3102,14 @@ function CavaApp() {
       {/* Legend */}
       <div style={{textAlign:"center",marginBottom:8}}>
         <div style={{display:"flex",gap:10,justifyContent:"center",flexWrap:"wrap",fontSize:10,color:T.textFaint}}>
-          {WINE_TYPES.map(t=><span key={t.id}>{t.emoji} {t.label}</span>)}
+          {heatMode==="tipo"&&WINE_TYPES.map(t=><span key={t.id}>{t.emoji} {t.label}</span>)}
+          {heatMode==="valor"&&<span>
+            <span style={{color:"#a8c49a"}}>■</span> menor valor → <span style={{color:"#0f7a32"}}>■</span> mayor valor
+            (máx. ${maxCellVal.toLocaleString("es-CL")}) · <span style={{color:MADUREZ_COLORS.none}}>■</span> sin precio</span>}
+          {heatMode==="madurez"&&[["vencido","Vencido"],["proximo","Consumir pronto"],["maduro","Maduro"],["punto","En su punto"],["joven","Joven"],["none","Sin datos"]]
+            .map(([k,l])=><span key={k}><span style={{color:MADUREZ_COLORS[k]}}>■</span> {l}</span>)}
+          {heatMode==="puntaje"&&<span>
+            <span style={{color:"#b8a888"}}>■</span> ★ → <span style={{color:"#ffb800"}}>■</span> ★★★★★ · <span style={{color:MADUREZ_COLORS.none}}>■</span> sin puntaje</span>}
           <span>· ×N = múltiples · ⚠ = guarda vencida · ↕ = en movimiento</span>
         </div>
       </div>
@@ -2353,6 +3144,7 @@ function CavaApp() {
           onAddMore={()=>{setPendingCell(detailCell);setDetailCell(null);setShowAddForm(true);}}
           onStartMove={(bottle,fromR,fromC,fromIdx)=>{setMoveMode({bottle,fromR,fromC,fromIdx});setDetailCell(null);}}
           onEditBottle={(bottle,cellIndex,bottleIdx)=>setEditTarget({bottle,cellIndex,bottleIdx})}
+          onOpenBottle={(bottle,cellIndex,idx)=>{ setOpenTarget({bottle,cellIndex,idx}); setDetailCell(null); }}
           onClose={()=>setDetailCell(null)}
         />
       )}
@@ -2372,6 +3164,7 @@ function CavaApp() {
           onRemoveBottle={handleRemoveBottle}
           onHighlight={(r,c)=>setHighlighted([r,c])}
           onEditBottle={(bottle,cellIndex,bottleIdx)=>setEditTarget({bottle,cellIndex,bottleIdx})}
+          onOpenBottle={(bottle,cellIndex,idx)=>setOpenTarget({bottle,cellIndex,idx})}
           onClose={()=>setShowList(false)}
         />
       )}
@@ -2391,13 +3184,48 @@ function CavaApp() {
           onClose={()=>setShowStats(false)}
         />
       )}
+
+      {openTarget&&(
+        <OpenBottleModal bottle={openTarget.bottle} onConfirm={handleOpenBottle} onClose={()=>setOpenTarget(null)}/>
+      )}
+
+      {showHistory&&(
+        <HistoryView historial={historial}
+          onDelete={id=>persistState({historial:histRef.current.filter(h=>h.id!==id)})}
+          onRebuy={handleRebuy}
+          onClose={()=>setShowHistory(false)}/>
+      )}
+
+      {showWish&&(
+        <WishlistView wishlist={wishlist} onSave={list=>persistState({wishlist:list})} onClose={()=>setShowWish(false)}/>
+      )}
+
+      {showShare&&(
+        <ShareModal uid={user.uid} nombre={user.displayName||""}
+          shareId={shareId} shareOpts={shareOpts} getState={()=>currentState()}
+          onChange={({shareId:id,shareOpts:opts})=>persistState({shareId:id,shareOpts:opts})}
+          onClose={()=>setShowShare(false)}/>
+      )}
+
+      {showBackups&&(
+        <BackupModal uid={user.uid} getState={()=>currentState()} onRestore={handleRestore} onClose={()=>setShowBackups(false)}/>
+      )}
+
+      {toast&&(
+        <div style={{position:"fixed",bottom:24,left:"50%",transform:"translateX(-50%)",zIndex:400,
+          background:T.surfaceS,border:`1px solid ${T.border}`,borderRadius:20,padding:"9px 18px",
+          color:T.text,fontSize:13,boxShadow:"0 8px 30px rgba(0,0,0,0.35)",fontFamily:FONT}}>{toast}</div>
+      )}
     </div>
   );
 }
 
     // ── Mount React ──────────────────────────────────────────────────────────
     const _root = ReactDOM.createRoot(document.getElementById("root"));
-    _root.render(React.createElement(CavaApp));
+    const _shareId = new URLSearchParams(location.search).get("ver");
+    _root.render(_shareId
+      ? React.createElement(SharedCavaView, { shareId:_shareId })
+      : React.createElement(CavaApp));
     const _splash = document.getElementById("splash");
     _splash.classList.add("hidden");
     setTimeout(() => { if (_splash.parentNode) _splash.parentNode.removeChild(_splash); }, 600);
